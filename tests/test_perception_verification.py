@@ -17,19 +17,13 @@ except ImportError:
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "controller"))
 
-from perception.telemetry import serialize_observation_packet
 from perception.traffic_analysis import (
-    CalibrationStatus,
     CameraHealthState,
     CameraStreamHealthMonitor,
-    LaneAwareQueueEstimator,
-    RoadHomographyCalibrator,
     UpstreamArrivalTracker,
-    VehicleTrackState,
 )
-from adaptive_controller import AdaptiveTrafficController, SignalState
+from adaptive_controller import AdaptiveTrafficController
 from telemetry_schema import (
-    MAX_PAYLOAD_BYTES,
     build_telemetry_packet,
     parse_and_validate_telemetry,
 )
@@ -38,16 +32,6 @@ from telemetry_schema import (
 class TestPhase1FIndependentVerification(unittest.TestCase):
     def test_1_all_8_combinations_of_valid_calibrated_fresh(self):
         """Section 1: Exhaustively tests all 8 (valid, calibrated, fresh) combinations."""
-        smoothed_q = {
-            "Q_stopline": 7,
-            "PCU_stopline": 8.5,
-            "D_tail_m": 31.2,
-            "Q_upstream": 2,
-            "PCU_upstream": 3.0,
-            "inflow_pcu": 3.0,
-            "arrival_rate_pcu_s": 0.45,
-        }
-
         for valid_flag, cal_flag, fresh_flag in itertools.product([True, False], repeat=3):
             with self.subTest(valid=valid_flag, calibrated=cal_flag, fresh=fresh_flag):
                 raw = build_telemetry_packet(

@@ -11,9 +11,8 @@ if "cv2" not in sys.modules:
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "controller"))
 
-from perception.telemetry import NonBlockingTelemetryBridge, serialize_observation_packet
+from perception.telemetry import serialize_observation_packet
 from perception.traffic_analysis import (
-    CalibrationStatus,
     CameraHealthState,
     CameraStreamHealthMonitor,
     LaneAwareQueueEstimator,
@@ -22,7 +21,7 @@ from perception.traffic_analysis import (
     VehicleTrackState,
     resolve_pcu,
 )
-from adaptive_controller import AdaptiveTrafficController, SignalState
+from adaptive_controller import AdaptiveTrafficController
 from telemetry_schema import parse_and_validate_telemetry
 
 

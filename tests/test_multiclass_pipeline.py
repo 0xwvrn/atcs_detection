@@ -15,7 +15,6 @@ if str(_VISION_ROOT) not in sys.path:
     sys.path.insert(0, str(_VISION_ROOT))
 
 from converters.convert_detrac import process_split as convert_detrac_split
-from converters.convert_visdrone import extract_and_convert_split as convert_visdrone_split
 from perception.arrival_tracking import UpstreamArrivalTracker
 from perception.queue_estimation import LaneAwareQueueEstimator
 from perception.telemetry import serialize_observation_packet
@@ -261,6 +260,33 @@ class TestPCUEvaluationAndPerceptionIntegration(unittest.TestCase):
         # Single-class backward compatibility check
         sc_pcu, sc_cat = resolve_pcu("vehicle", is_multiclass=False)
         self.assertEqual((sc_pcu, sc_cat), (1.0, "VEHICLE"))
+
+    def test_5_full_corridor_inflow_summary_and_multileg_bridge_compatibility(self):
+        from perception.telemetry import NonBlockingTelemetryBridge
+        from perception.pipeline import parse_sources_map
+
+        arr = UpstreamArrivalTracker(window_duration_s=10.0, zone_min_m=2.0, zone_max_m=45.0, corridor_width_m=7.0, stopline_threshold_m=2.0)
+        for i in range(6):
+            arr.update(i * 0.2, [(77, 1.5, 40.0 - i * 2.0, 1.2, "AUTO_RICKSHAW", False)])
+        summary = arr.get_inflow_summary(1.0)
+        self.assertEqual(summary["active_inflow_count"], 1)
+        self.assertAlmostEqual(summary["active_inflow_pcu"], 1.2, places=2)
+        self.assertEqual(summary["total_unique_arrivals"], 1)
+
+        est = LaneAwareQueueEstimator(max_vehicle_gap_m=45.0, stopline_threshold_m=45.0, history_size=7)
+        smoothed = est.smooth(3, 3.5, 40.0, 0, 0.0, 0.12, moving_inflow_pcu=summary["active_inflow_pcu"], inflow_count=1, total_arrivals=1)
+        self.assertAlmostEqual(smoothed["inflow_pcu"], 1.2, places=2)
+
+        bridge = NonBlockingTelemetryBridge("", 115200, approach_leg="N", standalone=True)
+        try:
+            pkt_e = json.loads(bridge.send_telemetry(smoothed, True, frame_valid=True, fresh=True, approach_leg="E"))
+            self.assertEqual(pkt_e["approach"], "E")
+            self.assertAlmostEqual(pkt_e["inflow_pcu"], 1.2, places=2)
+        finally:
+            bridge.close()
+
+        parsed_sources = parse_sources_map("N=a.mp4,S=b.mp4")
+        self.assertEqual(parsed_sources, {"N": "a.mp4", "S": "b.mp4"})
 
 
 if __name__ == "__main__":

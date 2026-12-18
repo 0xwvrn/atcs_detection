@@ -1,62 +1,44 @@
 """
 ATCS Traffic Perception Pipeline.
 
-Main entry point and orchestrator coordinating YOLO tracking, traffic analysis,
-serial telemetry transmission, and optional OpenCV visualization.
+Main entry point: builds one ApproachStream per monitored approach, publishes their
+observations as Canonical Schema v1 telemetry, and shows the optional OpenCV window.
 """
 
 import argparse
-from collections import defaultdict
 from pathlib import Path
 import sys
 import time
-from typing import Dict, Tuple
+from typing import Any, Dict, Tuple
 
 import cv2
 import numpy as np
 
 try:
+    from .approach_stream import (  # noqa: F401  (re-exported for callers importing from pipeline)
+        INVALID_OBSERVATION,
+        ApproachStream,
+        PixelCorridorMapper,
+        create_video_capture,
+        get_model_class_name,
+    )
     from .telemetry import NonBlockingTelemetryBridge, SERIAL_AVAILABLE
-    from .traffic_analysis import (
-        CalibrationStatus,
-        CameraHealthState,
-        CameraStreamHealthMonitor,
-        LaneAwareQueueEstimator,
-        RoadHomographyCalibrator,
-        UpstreamArrivalTracker,
-        VehicleTrackState,
-        resolve_pcu,
-    )
-    from .visualization import (
-        draw_approach_corridor,
-        draw_heads_up_display,
-        draw_moving_vehicle,
-        draw_queued_vehicle,
-    )
 except ImportError:
+    from approach_stream import (  # noqa: F401
+        INVALID_OBSERVATION,
+        ApproachStream,
+        PixelCorridorMapper,
+        create_video_capture,
+        get_model_class_name,
+    )
     from telemetry import NonBlockingTelemetryBridge, SERIAL_AVAILABLE
-    from traffic_analysis import (
-        CalibrationStatus,
-        CameraHealthState,
-        CameraStreamHealthMonitor,
-        LaneAwareQueueEstimator,
-        RoadHomographyCalibrator,
-        UpstreamArrivalTracker,
-        VehicleTrackState,
-        resolve_pcu,
-    )
-    from visualization import (
-        draw_approach_corridor,
-        draw_heads_up_display,
-        draw_moving_vehicle,
-        draw_queued_vehicle,
-    )
 
 
 def parse_args():
     base_dir = Path(__file__).resolve().parents[1]
     default_weights = next(
         (p for p in (
+            base_dir / "weights" / "uvh26" / "UVH-26-MV-YOLOv11-S.pt",
             base_dir / "runs" / "detect" / "model_p2_960_safe" / "weights" / "best.pt",
             base_dir / "runs" / "detect" / "atcs_high_recall_model" / "weights" / "best.pt",
         ) if p.exists()),
@@ -79,11 +61,16 @@ def parse_args():
     parser.add_argument("--approach-leg", type=str, default="N", choices=["N", "S", "E", "W"], help="Monitored firmware approach (default: N).")
     parser.add_argument("--calib-file", type=str, default="", help="Path to 4-point homography calibration JSON.")
     parser.add_argument("--num-lanes", type=int, default=2, help="Number of approach lanes (default: 2).")
-    parser.add_argument("--max-vehicle-gap-m", type=float, default=6.0, help="Max bumper clearance gap in queue (default: 6.0m).")
-    parser.add_argument("--stopline-threshold-m", type=float, default=14.0, help="Max distance to stopline for queue head (default: 14.0m).")
+    parser.add_argument("--max-vehicle-gap-m", type=float, default=45.0, help="Max bumper clearance gap in queue (default: 45.0m for full camera corridor).")
+    parser.add_argument("--stopline-threshold-m", type=float, default=45.0, help="Max distance to stopline for connected queue (default: 45.0m for full camera corridor).")
+    parser.add_argument("--smooth-window", type=int, default=7, help="Median smoothing window in frames (default: 7).")
     parser.add_argument("--allow-approx-calib", action="store_true", help="Permit default geometric trapezoid for valid telemetry.")
     parser.add_argument("--telemetry-rate", type=float, default=2.0, help="Telemetry transmission rate in Hz (default: 2.0).")
     parser.add_argument("--no-show", action="store_true", help="Disable interactive OpenCV visualization window.")
+    parser.add_argument("--sources", type=str, default="", help="Optional multi-approach map: N=vid1.mp4,S=vid2.mp4,E=vid3.mp4,W=vid4.mp4.")
+    parser.add_argument("--loop", action="store_true", help="Loop recorded video file(s) continuously for demos.")
+    parser.add_argument("--companion-approaches", action="store_true", help="Send healthy baseline telemetry for unattached approaches over shared serial bridge.")
+    parser.add_argument("--companion-pcu", type=float, default=2.0, help="Baseline PCU for companion approaches (default: 2.0).")
     parser.add_argument(
         "--model-mode",
         type=str,
@@ -105,24 +92,57 @@ def validate_args(args):
         raise ValueError("--conf and --iou must be within [0.0, 1.0]")
     if any(dim <= 0 for dim in args.imgsz):
         raise ValueError(f"--imgsz dimensions must be positive integers, got {args.imgsz}")
+    if getattr(args, "smooth_window", 7) <= 0:
+        raise ValueError("--smooth-window must be positive")
+    if getattr(args, "companion_pcu", 2.0) < 0.0:
+        raise ValueError("--companion-pcu must be non-negative")
 
 
-def create_video_capture(source: str) -> Tuple[cv2.VideoCapture, bool]:
-    """Factory creating appropriate video capture; returns (cap, is_live_stream)."""
-    if source.isdigit():
-        return cv2.VideoCapture(int(source)), True
-    if source.lower().startswith(("rtsp://", "http://", "https://")):
-        return cv2.VideoCapture(source), True
-    return cv2.VideoCapture(source), False
+def parse_sources_map(sources_arg: str) -> Dict[str, str]:
+    """Parses comma-separated LEG=PATH pairs such as 'N=a.mp4,S=b.mp4'."""
+    mapping: Dict[str, str] = {}
+    for item in (sources_arg or "").split(","):
+        part = item.strip()
+        if not part:
+            continue
+        if "=" not in part:
+            raise ValueError(f"Invalid --sources entry '{part}'. Expected LEG=PATH (e.g. N=demo_videos/north.mp4).")
+        leg, src = part.split("=", 1)
+        leg_u = leg.strip().upper()
+        if leg_u not in ("N", "S", "E", "W"):
+            raise ValueError(f"Invalid approach leg '{leg}' in --sources. Must be one of N, S, E, W.")
+        mapping[leg_u] = src.strip()
+    return mapping
 
 
-def get_model_class_name(names, cls_id: int) -> str:
-    """Safely retrieves class name string regardless of whether names is dict or list/tuple."""
-    if isinstance(names, dict):
-        return str(names.get(cls_id, "vehicle"))
-    if isinstance(names, (list, tuple)) and 0 <= cls_id < len(names):
-        return str(names[cls_id])
-    return "vehicle"
+def _build_companion_payload(pcu_val: float) -> Dict[str, Any]:
+    pcu = max(0.0, float(pcu_val))
+    q_cnt = max(1, int(round(pcu))) if pcu > 0.0 else 0
+    return {
+        "Q_stopline": q_cnt,
+        "PCU_stopline": round(pcu, 2),
+        "D_tail_m": round(min(25.0, q_cnt * 4.5), 1),
+        "Q_upstream": 0,
+        "PCU_upstream": 0.0,
+        "inflow_pcu": 0.0,
+        "arrival_rate_pcu_s": 0.0,
+        "metric_valid": True,
+    }
+
+
+def _tile_quad_grid(panels: Dict[str, np.ndarray], cell_w: int = 640, cell_h: int = 360) -> np.ndarray:
+    """Tiles up to 4 approach frames into a single 1280x720 2x2 OpenCV window."""
+    grid = np.zeros((cell_h * 2, cell_w * 2, 3), dtype=np.uint8)
+    slots = [("N", 0, 0), ("S", 0, cell_w), ("E", cell_h, 0), ("W", cell_h, cell_w)]
+    for leg, y0, x0 in slots:
+        panel = panels.get(leg)
+        if panel is not None:
+            resized = cv2.resize(panel, (cell_w, cell_h), interpolation=cv2.INTER_AREA)
+            grid[y0 : y0 + cell_h, x0 : x0 + cell_w] = resized
+        else:
+            cv2.rectangle(grid, (x0, y0), (x0 + cell_w, y0 + cell_h), (25, 28, 34), -1)
+            cv2.putText(grid, f"APPROACH [{leg}] COMPANION / IDLE", (x0 + 40, y0 + cell_h // 2), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (140, 150, 170), 2, cv2.LINE_AA)
+    return grid
 
 
 def resolve_serial_mode(args, argv=None) -> Tuple[bool, str]:
@@ -153,6 +173,10 @@ def resolve_serial_mode(args, argv=None) -> Tuple[bool, str]:
     return False, f"Port={port}"
 
 
+def _announce_end(multi_approach: bool):
+    print("[INFO] All multi-approach video feeds ended." if multi_approach else "[INFO] Video feed ended or completed.")
+
+
 def run_perception(args):
     try:
         use_standalone, link_label = resolve_serial_mode(args)
@@ -171,245 +195,88 @@ def run_perception(args):
         print("[ERROR] Ultralytics is not installed. Please activate your virtual environment: source venv/bin/activate")
         sys.exit(1)
 
-    model = YOLO(args.weights)
-    names_list = list(model.names.values()) if isinstance(model.names, dict) else list(model.names)
-    model_mode = getattr(args, "model_mode", "auto")
-    if model_mode == "single_class":
-        is_multiclass = False
-    elif model_mode == "multiclass":
-        is_multiclass = True
-    else:
-        is_multiclass = len(names_list) > 1 and not (len(names_list) == 1 and names_list[0] == "vehicle")
+    sources_map = parse_sources_map(getattr(args, "sources", ""))
+    approach_sources = sources_map or {args.approach_leg: args.source}
+    multi_approach = bool(sources_map)
+    use_companion = bool(getattr(args, "companion_approaches", False))
+    companion_payload = _build_companion_payload(getattr(args, "companion_pcu", 2.0))
+    tx_interval = 1.0 / max(0.1, args.telemetry_rate)
+    last_tx_mono = 0.0
 
     bridge = None
-    cap = None
-
+    streams: Dict[str, ApproachStream] = {}
     try:
         bridge = NonBlockingTelemetryBridge(
             args.serial_port,
             args.baudrate,
-            args.approach_leg,
+            next(iter(approach_sources)),
             allow_approx_calib=args.allow_approx_calib,
             standalone=use_standalone,
         )
 
-        cap, is_live_stream = create_video_capture(args.source)
-        if not cap.isOpened():
-            print(f"[ERROR] Could not open video source: {args.source}")
-            sys.exit(1)
+        def link_status() -> Tuple[bool, str]:
+            return bridge.is_connected, bridge.controller_feedback
 
-        source_fps = cap.get(cv2.CAP_PROP_FPS)
-        if not np.isfinite(source_fps) or source_fps <= 0 or source_fps > 120:
-            source_fps = 25.0
+        for leg, src in approach_sources.items():
+            streams[leg] = ApproachStream(
+                leg,
+                src,
+                args,
+                YOLO(args.weights),
+                link_status,
+                loop=bool(getattr(args, "loop", False)),
+                smooth_window=int(getattr(args, "smooth_window", 7)),
+            )
 
-        ret, sample_frame = cap.read()
-        if not ret:
-            print("[ERROR] Failed to read initial frame.")
-            sys.exit(1)
-
-        frame_h, frame_w = sample_frame.shape[:2]
-        calibrator = RoadHomographyCalibrator(frame_w, frame_h, calib_file=args.calib_file, num_lanes=args.num_lanes)
-        estimator = LaneAwareQueueEstimator(
-            max_vehicle_gap_m=args.max_vehicle_gap_m,
-            stopline_threshold_m=args.stopline_threshold_m,
-            history_size=5,
-        )
-        arrival_tracker = UpstreamArrivalTracker(
-            window_duration_s=10.0,
-            corridor_width_m=calibrator.total_width_m,
-            stopline_threshold_m=args.stopline_threshold_m,
-        )
-        health_monitor = CameraStreamHealthMonitor(stale_timeout_s=2.0)
-
-        active_tracks: Dict[int, VehicleTrackState] = {}
-        frame_idx, last_tx_mono = 0, 0.0
-        last_media_t_src = 0.0
-        tx_interval = 1.0 / max(0.1, args.telemetry_rate)
-        invalid_observation = {
-            "Q_stopline": 0,
-            "PCU_stopline": 0.0,
-            "D_tail_m": 0.0,
-            "Q_upstream": 0,
-            "PCU_upstream": 0.0,
-            "inflow_pcu": 0.0,
-            "arrival_rate_pcu_s": 0.0,
-            "metric_valid": False,
-        }
-
-        curr_frame = sample_frame
-        ret = True
+        latest: Dict[str, Any] = {}
         while True:
             mono_now = time.monotonic()
+            panels: Dict[str, np.ndarray] = {}
+            for leg, stream in streams.items():
+                obs = stream.next_observation(mono_now)
+                latest[leg] = obs
+                if obs is not None and obs.frame is not None:
+                    panels[leg] = obs.frame
 
-            if not ret or curr_frame is None or curr_frame.size == 0:
-                if not is_live_stream:
-                    print("[INFO] Video feed ended or completed.")
-                    break
+            if all(obs is None for obs in latest.values()):
+                _announce_end(multi_approach)
+                break
 
-                health_monitor.record_read_failure(mono_now)
-                if mono_now - last_tx_mono >= tx_interval:
-                    last_tx_mono = mono_now
-                    health_monitor.record_telemetry_published(mono_now)
-                    bridge.send_telemetry(
-                        invalid_observation,
-                        calibrator.metric_valid,
-                        frame_valid=False,
-                        fresh=False,
-                    )
-
-                if health_monitor.should_attempt_reconnect(mono_now):
-                    health_monitor.mark_reconnect_attempt(mono_now)
-                    if cap is not None:
-                        cap.release()
-                    cap, _ = create_video_capture(args.source)
-                elif health_monitor.state == CameraHealthState.DISCONNECTED and health_monitor.reconnect_attempts >= health_monitor.max_reconnect_attempts:
-                    print("[ERROR] Maximum camera reconnection attempts exhausted.")
-                    break
-
-                time.sleep(0.05)
-                ret, curr_frame = cap.read() if (cap is not None and cap.isOpened()) else (False, None)
-                continue
-
-            frame = curr_frame
-            frame_idx += 1
-            fh, fw = frame.shape[:2]
-            calibrator.check_frame_dimensions(fw, fh)
-            health_monitor.record_frame_acquired(frame, mono_now)
-
-            if health_monitor.consume_tracker_reset_needed():
-                active_tracks.clear()
-                arrival_tracker.reset()
-                estimator.history.clear()
-
-            if is_live_stream:
-                t_src = mono_now
-            else:
-                msec = cap.get(cv2.CAP_PROP_POS_MSEC)
-                cand_t = (msec / 1000.0) if msec > 0 else (frame_idx / source_fps)
-                t_src = cand_t if cand_t >= last_media_t_src else (last_media_t_src + (1.0 / source_fps))
-                last_media_t_src = t_src
-
-            results = model.track(
-                frame,
-                persist=True,
-                tracker=args.tracker,
-                conf=args.conf,
-                iou=args.iou,
-                imgsz=args.imgsz,
-                device=args.device if args.device else None,
-                verbose=False,
-            )
-
-            vehicles_by_lane = defaultdict(list)
-            frame_observations = []
-
-            if results[0].boxes and results[0].boxes.id is not None:
-                boxes = results[0].boxes.xyxy.cpu().numpy()
-                track_ids = results[0].boxes.id.int().cpu().numpy()
-                classes = results[0].boxes.cls.int().cpu().numpy()
-
-                for box, track_id, cls_id in zip(boxes, track_ids, classes):
-                    tid = int(track_id)
-                    class_name = get_model_class_name(model.names, int(cls_id))
-                    pcu, cat = resolve_pcu(class_name, is_multiclass)
-                    if pcu is None or cat is None:
-                        continue
-
-                    x1, y1, x2, y2 = map(int, box)
-                    x_m, dist_m, lane_id = calibrator.contact_point_to_ground((x1 + x2) / 2.0, float(y2))
-                    if lane_id < 0:
-                        if not args.no_show:
-                            cv2.rectangle(frame, (x1, y1), (x2, y2), (70, 70, 70), 1)
-                        continue
-
-                    if tid not in active_tracks:
-                        active_tracks[tid] = VehicleTrackState(tid, cat, pcu)
-                    else:
-                        active_tracks[tid].update_class(cat, pcu)
-
-                    track = active_tracks[tid]
-                    is_queued, speed_mps = track.update_position(t_src, x_m, dist_m)
-                    frame_observations.append((tid, x_m, dist_m, track.pcu, track.class_name, is_queued))
-
-                    if is_queued:
-                        vehicles_by_lane[lane_id].append((dist_m, track.pcu, tid, (x1, y1, x2, y2), track.class_name))
-                    else:
-                        if not args.no_show:
-                            speed_kmh = (speed_mps * 3.6) if (speed_mps is not None and np.isfinite(speed_mps)) else 0.0
-                            draw_moving_vehicle(frame, (x1, y1, x2, y2), lane_id, tid, speed_kmh)
-
-            # Purge stale tracks not observed within 2.5s
-            active_tracks = {tid: t for tid, t in active_tracks.items() if t_src - t.last_seen_time < 2.5}
-
-            health_monitor.record_frame_processed(True, mono_now)
-            obs_fresh = health_monitor.is_observation_fresh(mono_now)
-            arrival_rate_pcu_s = arrival_tracker.update(t_src, frame_observations) if (obs_fresh and calibrator.metric_valid) else 0.0
-
-            # Lane-aware queue aggregation and smoothing
-            lane_queues = estimator.estimate(vehicles_by_lane, list(range(args.num_lanes)))
-            raw_q_stop = sum(lq.count for lq in lane_queues.values())
-            raw_pcu_stop = sum(lq.pcu for lq in lane_queues.values())
-            tails = [lq.tail_m for lq in lane_queues.values() if lq.count > 0]
-            raw_tail = max(tails) if tails else 0.0
-
-            raw_q_up = sum(lq.upstream_count for lq in lane_queues.values())
-            raw_pcu_up = sum(lq.upstream_pcu for lq in lane_queues.values())
-
-            smoothed_q = estimator.smooth(
-                raw_q_stop,
-                raw_pcu_stop,
-                raw_tail,
-                raw_q_up,
-                raw_pcu_up,
-                arrival_rate_pcu_s,
-                metric_valid=calibrator.metric_valid,
-                calibration_status=calibrator.status.value,
-            )
-
-            # Rate-limited telemetry transmission using monotonic clock
             now_mono = time.monotonic()
             if now_mono - last_tx_mono >= tx_interval:
                 last_tx_mono = now_mono
-                health_monitor.record_telemetry_published(now_mono)
-                payload_q = smoothed_q if obs_fresh else invalid_observation
-                bridge.send_telemetry(
-                    payload_q,
-                    calibrator.metric_valid,
-                    frame_valid=bool(obs_fresh and frame.size > 0),
-                    fresh=obs_fresh,
-                )
+                for leg, stream in streams.items():
+                    obs = latest[leg]
+                    fresh = obs is not None and obs.fresh
+                    bridge.send_telemetry(
+                        obs.payload if obs is not None else INVALID_OBSERVATION,
+                        stream.calibrator.metric_valid,
+                        frame_valid=fresh,
+                        fresh=fresh,
+                        approach_leg=leg,
+                    )
+                    stream.mark_published(now_mono)
+                if use_companion:
+                    for leg in ("N", "S", "E", "W"):
+                        if leg not in streams:
+                            bridge.send_telemetry(companion_payload, True, frame_valid=True, fresh=True, approach_leg=leg)
 
-            # Interactive visualization
-            if not args.no_show:
-                draw_approach_corridor(frame, calibrator)
-                for lid, lq in lane_queues.items():
-                    for dist_m, pcu, tid, box, cat in vehicles_by_lane.get(lid, []):
-                        draw_queued_vehicle(frame, box, lid, tid, cat, dist_m, tid in lq.track_ids, calibrator.is_calibrated)
-
-                draw_heads_up_display(
-                    frame,
-                    frame_w,
-                    args.approach_leg,
-                    smoothed_q,
-                    lane_queues,
-                    t_src,
-                    calibrator.is_calibrated,
-                    args.allow_approx_calib,
-                    bridge.is_connected,
-                    bridge.controller_feedback,
-                )
-
-                cv2.imshow("ATCS Traffic Perception", frame)
+            if not args.no_show and panels:
+                if multi_approach:
+                    cv2.imshow("ATCS Quad-Camera Traffic Perception", _tile_quad_grid(panels))
+                else:
+                    cv2.imshow("ATCS Traffic Perception", next(iter(panels.values())))
                 if cv2.waitKey(1) & 0xFF == ord("q"):
                     break
 
-            ret, curr_frame = cap.read()
-
+    except RuntimeError as e:
+        print(f"[ERROR] {e}")
+        sys.exit(1)
     except KeyboardInterrupt:
         print("\n[INFO] Stopped by user.")
     finally:
-        if cap is not None:
-            cap.release()
+        for stream in streams.values():
+            stream.close()
         if bridge is not None:
             bridge.close()
         if not args.no_show:

@@ -76,6 +76,24 @@ VISDRONE_SOURCE_MAP: Dict[int, Optional[str]] = {
 VISDRONE_NON_VEHICLE_IDS: set = set()
 VISDRONE_AMBIGUOUS_IDS = {11}
 
+# IISc UVH-26 (14-class Indian traffic) -> canonical ATCS class name (or None when excluded)
+UVH26_SOURCE_MAP: Dict[str, Optional[str]] = {
+    "hatchback": "car",
+    "sedan": "car",
+    "suv": "car",
+    "muv": "car",
+    "bus": "bus",
+    "mini-bus": "bus",
+    "truck": "truck",
+    "three-wheeler": "auto_rickshaw",
+    "two-wheeler": "motorcycle",
+    "lcv": "van",
+    "tempo-traveller": "van",
+    "bicycle": "bicycle",
+    "van": "van",
+    "others": None,
+}
+
 # Allowlist of recognized vehicular classes (excludes non-vehicle classes like pedestrian/people)
 VEHICLE_TAXONOMY = {name for _, name, _, _, _ in CANONICAL_CLASSES} | {"vehicle"}
 
@@ -107,14 +125,15 @@ def map_source_label(dataset: str, label) -> Tuple[Optional[int], Optional[str],
     Status is one of: 'mapped', 'ambiguous', 'non_vehicle', 'ignored', 'unsupported'.
     """
     ds = (dataset or "").strip().lower()
-    if ds == "detrac":
+    if ds in ("detrac", "uvh26"):
+        source_map = DETRAC_SOURCE_MAP if ds == "detrac" else UVH26_SOURCE_MAP
         key = str(label).strip().lower()
-        if key in DETRAC_SOURCE_MAP:
-            canonical = DETRAC_SOURCE_MAP[key]
-            if canonical is None:
-                return None, None, "ambiguous"
-            return CANONICAL_NAME_TO_ID[canonical], canonical, "mapped"
-        return None, None, "unsupported"
+        if key not in source_map:
+            return None, None, "unsupported"
+        canonical = source_map[key]
+        if canonical is None:
+            return None, None, "ambiguous"
+        return CANONICAL_NAME_TO_ID[canonical], canonical, "mapped"
 
     if ds == "visdrone":
         try:
@@ -160,6 +179,12 @@ def resolve_pcu(class_name: Optional[str], is_multiclass: bool) -> Tuple[Optiona
     if name in CANONICAL_CLASS_PCU:
         cat = CANONICAL_NAME_TO_CATEGORY[name]
         return CANONICAL_CLASS_PCU[name], cat
+
+    if name in UVH26_SOURCE_MAP:
+        canonical = UVH26_SOURCE_MAP[name]
+        if canonical is None:
+            return None, None
+        return CANONICAL_CLASS_PCU[canonical], CANONICAL_NAME_TO_CATEGORY[canonical]
 
     is_vehicle = (name in VEHICLE_TAXONOMY) or any(
         sub in name for sub in ("car", "bus", "truck", "motor", "bike", "auto", "van", "vehicle")

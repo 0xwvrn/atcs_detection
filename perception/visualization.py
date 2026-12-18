@@ -24,11 +24,19 @@ def draw_approach_corridor(frame: np.ndarray, calibrator: Any):
     _put_text(frame, "STOPLINE (0m)", (pt3[0] + 10, pt3[1] - 8), 0.55, (0, 0, 255), 2)
 
 
-def draw_moving_vehicle(frame: np.ndarray, box: Tuple[int, int, int, int], lane_id: int, tid: int, speed_kmh: float):
-    """Draws thin grey box with speed annotation for moving vehicle."""
+def draw_moving_vehicle(
+    frame: np.ndarray,
+    box: Tuple[int, int, int, int],
+    lane_id: int,
+    tid: int,
+    speed_kmh: float,
+    category_label: str = "",
+):
+    """Draws cyan box with class and speed annotation for moving inflow vehicle."""
     x1, y1, x2, y2 = box
-    cv2.rectangle(frame, (x1, y1), (x2, y2), (180, 180, 180), 1)
-    _put_text(frame, f"L{lane_id} ID:{tid} {speed_kmh:.0f}km/h", (x1, max(15, y1 - 4)), 0.45, (180, 180, 180), 1)
+    cls_tag = f" [{category_label}]" if category_label else ""
+    cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 220, 255), 2)
+    _put_text(frame, f"IN-L{lane_id} ID:{tid}{cls_tag} {speed_kmh:.0f}km/h", (x1, max(15, y1 - 4)), 0.44, (0, 220, 255), 1)
 
 
 def draw_queued_vehicle(
@@ -67,14 +75,23 @@ def draw_heads_up_display(
     cv2.rectangle(hud, (0, 0), (frame_w, 68), (20, 20, 20), -1)
     cv2.addWeighted(hud, 0.85, frame, 0.15, 0, frame)
 
-    lanes_str = " | ".join(f"L{lid}:{lq.count}{'*' if lq.connected_to_stopline else '^'}" for lid, lq in lane_queues.items())
+    lanes_str = " | ".join(f"L{lid}:{lq.count}" for lid, lq in lane_queues.items())
     q_color = (0, 255, 128) if smoothed_q["Q_stopline"] > 0 else (200, 200, 200)
-    _put_text(frame, f"APPROACH [{approach_leg}] STOPLINE: {smoothed_q['Q_stopline']} ({lanes_str}) | UPSTREAM: {smoothed_q['Q_upstream']} | DEMAND: {smoothed_q['PCU_stopline']} PCU", (15, 26), 0.54, q_color, 2)
+    inflow_pcu = smoothed_q.get("inflow_pcu", 0.0)
+    arr_rate = smoothed_q.get("arrival_rate_pcu_s", 0.0)
+    total_arr = smoothed_q.get("total_arrivals", 0)
+    _put_text(
+        frame,
+        f"[{approach_leg}] QUEUE: {smoothed_q['Q_stopline']} ({lanes_str}) | {smoothed_q['PCU_stopline']} PCU | INFLOW: {inflow_pcu} PCU ({arr_rate:.2f}/s, Tot:{total_arr})",
+        (12, 26),
+        0.50,
+        q_color,
+        2,
+    )
 
-    calib_str = "CALIBRATION LOADED" if is_calibrated else ("APPROX CALIB ALLOWED" if allow_approx_calib else "UNCONFIGURED APPROX")
-    tail_str = f"{smoothed_q['D_tail_m']}m" if is_calibrated else "N/A (uncal)"
-    echo_str = f" | ECHO: {feedback}" if feedback else ""
-    _put_text(frame, f"TAIL: {tail_str} | TIME: {t_src:.1f}s | CALIB: {calib_str}{echo_str}", (15, 52), 0.50, (200, 200, 200), 1)
+    tail_str = f"{smoothed_q['D_tail_m']}m" if is_calibrated else "N/A"
+    echo_str = f" | ESP32: {feedback[:36]}" if (is_connected and feedback) else ""
+    _put_text(frame, f"TAIL: {tail_str} | TIME: {t_src:.1f}s{echo_str}", (12, 52), 0.48, (200, 200, 200), 1)
 
     link_str = "HW SERIAL ONLINE" if is_connected else "STANDALONE"
     link_color = (0, 255, 0) if is_connected else (0, 165, 255)

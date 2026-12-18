@@ -8,7 +8,7 @@ median-count temporal smoothing with explicit separation of metric vs. approxima
 
 from collections import deque
 from dataclasses import dataclass
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -92,13 +92,16 @@ class LaneAwareQueueEstimator:
         arrival_rate_pcu_s: float = 0.0,
         metric_valid: bool = True,
         calibration_status: str = CalibrationStatus.VALID.value,
+        moving_inflow_pcu: Optional[float] = None,
+        inflow_count: int = 0,
+        total_arrivals: int = 0,
     ) -> Dict[str, Any]:
         """
         Smooths stopline and upstream stationary queue observations using a median count filter.
         Quantities are strictly separated:
           - PCU_stopline (PCU): vehicles in the stopline-connected queue
           - PCU_upstream (PCU): vehicles in upstream stopped clusters not yet connected to stopline
-          - inflow_pcu (PCU): physical stationary upstream demand (PCU_upstream), never per-frame moving sum
+          - inflow_pcu (PCU): moving approaching inflow (when supplied) + any upstream stopped PCU
           - arrival_rate_pcu_s (PCU/s): rolling-window unique vehicle arrival rate
           - predicted_demand_pcu: None (not enabled without validated horizon model)
         When metric_valid is False (uncalibrated/invalid calibration), D_tail_m and metric arrival
@@ -122,6 +125,11 @@ class LaneAwareQueueEstimator:
                     break
 
         smoothed_upstream_pcu = round(float(best_row[4]), 2) if metric_valid else 0.0
+        if moving_inflow_pcu is not None and metric_valid:
+            clean_moving = max(0.0, float(moving_inflow_pcu)) if np.isfinite(moving_inflow_pcu) else 0.0
+            total_inflow_pcu = round(smoothed_upstream_pcu + clean_moving, 2)
+        else:
+            total_inflow_pcu = smoothed_upstream_pcu
         approx_tail = round(float(best_row[2]), 2)
         return {
             "Q_stopline": int(best_row[0]),
@@ -130,7 +138,9 @@ class LaneAwareQueueEstimator:
             "D_tail_approx": approx_tail,
             "Q_upstream": int(best_row[3]),
             "PCU_upstream": smoothed_upstream_pcu,
-            "inflow_pcu": smoothed_upstream_pcu,
+            "inflow_pcu": total_inflow_pcu,
+            "inflow_count": int(inflow_count) if metric_valid else 0,
+            "total_arrivals": int(total_arrivals) if metric_valid else 0,
             "arrival_rate_pcu_s": round(clean_rate, 3),
             "predicted_demand_pcu": None,
             "metric_valid": bool(metric_valid),

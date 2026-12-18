@@ -218,7 +218,7 @@ class TestRecordedPipelineEndToEnd(unittest.TestCase):
             self.assertGreaterEqual(last["PCU"], 1.0)
             self.assertGreater(last["D_tail_m"], 0.0)
 
-    def test_2_uncalibrated_pipeline_suppresses_metrics_and_marks_invalid(self):
+    def test_2_homography_free_pipeline_without_calib_file_emits_valid_telemetry(self):
         with tempfile.TemporaryDirectory() as tmp:
             video_path = Path(tmp) / "clip.mp4"
             _write_temp_mp4(video_path, _load_or_build_frames(6, freeze=False), fps=10.0)
@@ -233,13 +233,8 @@ class TestRecordedPipelineEndToEnd(unittest.TestCase):
             for pkt in packets:
                 ok, _, err = parse_and_validate_telemetry(json.dumps(pkt))
                 self.assertTrue(ok, msg=err)
-                self.assertFalse(pkt["calibrated"])
-                self.assertFalse(pkt["valid"])
-                self.assertEqual(pkt["Q"], 0)
-                self.assertEqual(pkt["PCU"], 0.0)
-                self.assertEqual(pkt["D_tail_m"], 0.0)
-                self.assertEqual(pkt["inflow_pcu"], 0.0)
-                self.assertEqual(pkt["arrival_rate_pcu_s"], 0.0)
+                self.assertTrue(pkt["calibrated"])
+                self.assertTrue(pkt["valid"])
 
     def test_3_frozen_recorded_stream_triggers_stale_and_zeros_telemetry(self):
         with tempfile.TemporaryDirectory() as tmp:

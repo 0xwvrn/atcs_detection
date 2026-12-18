@@ -18,6 +18,7 @@ def parse_args():
     base_dir = Path(__file__).resolve().parents[1]
     default_weights = next(
         (p for p in (
+            base_dir / "weights" / "uvh26" / "UVH-26-MV-YOLOv11-S.pt",
             base_dir / "runs" / "detect" / "model_p2_960_safe" / "weights" / "best.pt",
             base_dir / "runs" / "detect" / "atcs_high_recall_model" / "weights" / "best.pt",
         ) if p.exists()),
@@ -57,44 +58,43 @@ class VehicleTrafficTracker:
         cv2.line(frame, (0, line_y), (w, line_y), (0, 165, 255), 2)
         cv2.putText(frame, "STOPLINE", (20, line_y - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 165, 255), 2, cv2.LINE_AA)
 
+        if track_ids is None:
+            return 0, self.total_throughput_count
+
         current_frame_ids = set()
+        for box, track_id in zip(boxes, track_ids):
+            tid = int(track_id)
+            current_frame_ids.add(tid)
 
-        if track_ids is not None:
-            for box, track_id in zip(boxes, track_ids):
-                tid = int(track_id)
-                current_frame_ids.add(tid)
+            x1, y1, x2, y2 = map(int, box)
+            cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+            self.track_history[tid].append((cx, cy))
 
-                x1, y1, x2, y2 = map(int, box)
-                cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-                self.track_history[tid].append((cx, cy))
+            if len(self.track_history[tid]) >= 2:
+                prev_y = self.track_history[tid][-2][1]
+                crossed_down = prev_y < line_y <= cy
+                crossed_up = prev_y > line_y >= cy
+                crossed = (
+                    (self.direction == "down" and crossed_down)
+                    or (self.direction == "up" and crossed_up)
+                    or (self.direction == "both" and (crossed_down or crossed_up))
+                )
+                if crossed and tid not in self.counted_ids:
+                    self.counted_ids.add(tid)
+                    self.total_throughput_count += 1
 
-                # Directional stopline crossing detection
-                if len(self.track_history[tid]) >= 2:
-                    prev_y = self.track_history[tid][-2][1]
-                    crossed = False
-                    if self.direction == "down" and prev_y < line_y <= cy:
-                        crossed = True
-                    elif self.direction == "up" and prev_y > line_y >= cy:
-                        crossed = True
-                    elif self.direction == "both" and ((prev_y < line_y <= cy) or (prev_y > line_y >= cy)):
-                        crossed = True
+            box_color = (0, 255, 0) if tid in self.counted_ids else (255, 200, 0)
+            cv2.rectangle(frame, (x1, y1), (x2, y2), box_color, 2)
+            cv2.putText(frame, f"ID: {tid}", (x1, max(20, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, box_color, 2, cv2.LINE_AA)
 
-                    if crossed and tid not in self.counted_ids:
-                        self.counted_ids.add(tid)
-                        self.total_throughput_count += 1
-
-                box_color = (0, 255, 0) if tid in self.counted_ids else (255, 200, 0)
-                cv2.rectangle(frame, (x1, y1), (x2, y2), box_color, 2)
-                cv2.putText(frame, f"ID: {tid}", (x1, max(20, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, box_color, 2, cv2.LINE_AA)
-
-                pts = np.array(self.track_history[tid], dtype=np.int32).reshape((-1, 1, 2))
-                cv2.polylines(frame, [pts], isClosed=False, color=(0, 255, 255), thickness=2)
+            pts = np.array(self.track_history[tid], dtype=np.int32).reshape((-1, 1, 2))
+            cv2.polylines(frame, [pts], isClosed=False, color=(0, 255, 255), thickness=2)
 
         return len(current_frame_ids), self.total_throughput_count
 
 
 def draw_tracking_hud(frame, active_track_count, throughput_count, fps):
-    h, w = frame.shape[:2]
+    _, w = frame.shape[:2]
     overlay = frame.copy()
     cv2.rectangle(overlay, (0, 0), (w, 65), (15, 15, 15), -1)
     cv2.addWeighted(overlay, 0.8, frame, 0.2, 0, frame)
@@ -190,16 +190,13 @@ def main():
 
     img_size = args.imgsz if len(args.imgsz) > 1 else args.imgsz[0]
 
-    print("=" * 70)
-    print(" ATCS Multi-Object Tracking & Throughput Engine")
-    print("=" * 70)
+    print("ATCS Multi-Object Tracking & Throughput Engine")
     print(f" Model Weights:     {weights_path}")
     print(f" Tracker Config:    {args.tracker}")
     print(f" Crossing Direction:{args.direction}")
     print(f" Video Source:      {args.source}")
     print(f" Confidence / IoU:  {args.conf} / {args.iou}")
     print(f" Image Resolution:  {img_size}")
-    print("=" * 70)
 
     model = YOLO(str(weights_path))
     tracker_manager = VehicleTrafficTracker(direction=args.direction)
@@ -268,11 +265,9 @@ def main():
         if not args.no_show:
             cv2.destroyAllWindows()
 
-    print("\n" + "=" * 70)
-    print(" Tracking session completed.")
+    print("\nTracking session completed.")
     print(f" Total Processed Frames:     {frame_idx:,}")
     print(f" Total Cumulative Throughput: {tracker_manager.total_throughput_count} vehicles")
-    print("=" * 70)
 
 
 if __name__ == "__main__":

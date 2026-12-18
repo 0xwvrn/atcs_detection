@@ -8,7 +8,7 @@ detection and brief-occlusion reacquisition.
 
 from collections import deque
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -239,3 +239,33 @@ class UpstreamArrivalTracker:
             return 0.0
         total_pcu = sum(ev[1] for ev in self.arrival_events)
         return round(float(total_pcu / self.window_duration_s), 3)
+
+    def get_inflow_summary(self, query_time_s: Optional[float] = None) -> Dict[str, Any]:
+        """Returns active approaching (non-queued) counts/PCU and rolling-window totals."""
+        if self.last_timestamp_s is None:
+            return {
+                "active_inflow_count": 0,
+                "active_inflow_pcu": 0.0,
+                "window_arrivals_count": 0,
+                "window_arrivals_pcu": 0.0,
+                "total_unique_arrivals": self.total_unique_arrivals,
+            }
+        ref_t = self.last_timestamp_s if query_time_s is None else float(query_time_s)
+        if not np.isfinite(ref_t) or ref_t < self.last_timestamp_s:
+            ref_t = self.last_timestamp_s
+        self._purge_old_events(ref_t)
+
+        active_approaching = [
+            rec for rec in self.active_tracks.values()
+            if (not rec.ever_queued)
+            and (not rec.origin_in_queue)
+            and ((ref_t - rec.last_t) <= 1.5)
+            and (rec.last_long_speed_mps >= 0.1)
+        ]
+        return {
+            "active_inflow_count": len(active_approaching),
+            "active_inflow_pcu": round(float(sum(r.pcu for r in active_approaching)), 2),
+            "window_arrivals_count": len(self.arrival_events),
+            "window_arrivals_pcu": round(float(sum(ev[1] for ev in self.arrival_events)), 2),
+            "total_unique_arrivals": self.total_unique_arrivals,
+        }

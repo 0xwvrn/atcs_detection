@@ -17,7 +17,14 @@ import numpy as np
 
 def parse_args():
     base_dir = Path(__file__).resolve().parents[1]
-    default_weights = base_dir / "runs" / "detect" / "atcs_high_recall_model" / "weights" / "best.pt"
+    default_weights = next(
+        (p for p in (
+            base_dir / "weights" / "uvh26" / "UVH-26-MV-YOLOv11-S.pt",
+            base_dir / "runs" / "detect" / "model_p2_960_safe" / "weights" / "best.pt",
+            base_dir / "runs" / "detect" / "atcs_high_recall_model" / "weights" / "best.pt",
+        ) if p.exists()),
+        "yolov8n.pt",
+    )
 
     parser = argparse.ArgumentParser(description="ATCS Vehicle Detector: Benchmarking, Tracking & Inference Utility.")
     parser.add_argument("--weights", type=str, default=str(default_weights), help="Path to trained model weights (.pt file).")
@@ -70,7 +77,7 @@ def resolve_weights(weights_arg: str, allow_fallback: bool) -> str:
 
 
 def draw_hud(frame, count, fps=None, infer_ms=None, is_tracking=False):
-    h, w = frame.shape[:2]
+    _, w = frame.shape[:2]
     overlay = frame.copy()
     cv2.rectangle(overlay, (0, 0), (w, 55), (20, 20, 20), -1)
     cv2.addWeighted(overlay, 0.75, frame, 0.25, 0, frame)
@@ -248,15 +255,12 @@ def process_stream_or_video(model, source_str: str, args, out_dir: Path):
         p95 = np.percentile(all_infer_times, 95)
         avg_infer = np.mean(all_infer_times)
         avg_fps = 1000.0 / avg_infer if avg_infer > 0 else 0.0
-        print("\n" + "=" * 60)
-        print(" INFERENCE BENCHMARK SUMMARY")
-        print("=" * 60)
+        print("\nINFERENCE BENCHMARK SUMMARY")
         print(f" Total Frames Processed: {processed_count}")
         print(f" Mean Inference Latency: {avg_infer:.2f} ms")
         print(f" Median Latency (p50):   {p50:.2f} ms")
         print(f" 95th Percentile (p95):  {p95:.2f} ms")
         print(f" Theoretical Model FPS:  {avg_fps:.1f} FPS")
-        print("=" * 60)
 
 
 def main():
@@ -272,9 +276,7 @@ def main():
 
     weights_path = resolve_weights(args.weights, args.allow_fallback)
 
-    print("=" * 70)
-    print(" ATCS Vehicle Detector: Inference & Benchmarking Pipeline")
-    print("=" * 70)
+    print("ATCS Vehicle Detector: Inference & Benchmarking Pipeline")
     print(f" Weights:        {weights_path}")
     print(f" Source:         {args.source}")
     print(f" Confidence:     {args.conf}")
@@ -283,7 +285,6 @@ def main():
     print(f" Device:         {args.device if args.device else 'auto'}")
     print(f" Tracking:       {'Enabled (ByteTrack)' if args.track else 'Disabled (Frame Detections)'}")
     print(f" Benchmark Mode: {'Active' if args.benchmark else 'Inactive'}")
-    print("=" * 70)
 
     model = YOLO(weights_path)
     out_dir = Path(args.output_dir)

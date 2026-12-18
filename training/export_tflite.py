@@ -55,16 +55,13 @@ def main():
 
     img_size = args.imgsz if len(args.imgsz) > 1 else args.imgsz[0]
 
-    print("=" * 70)
-    print(" ATCS Model Exporter: PyTorch -> TFLite (Edge Optimization)")
-    print("=" * 70)
+    print("ATCS Model Exporter: PyTorch -> TFLite (Edge Optimization)")
     print(f" Source Weights:      {weights_path}")
     print(f" Target Resolution:   {img_size}")
     print(f" INT8 Quantization:   {args.int8}")
     print(f" FP16 Half Precision: {args.half}")
     if args.int8:
         print(f" Calibration Data:    {args.data}")
-    print("=" * 70)
 
     model = YOLO(str(weights_path))
 
@@ -76,10 +73,8 @@ def main():
         data=args.data if args.int8 else None,
     )
 
-    print("\n" + "=" * 70)
-    print(" Export completed successfully!")
+    print("\nExport completed successfully!")
     print(f" Exported Artifact: {export_path}")
-    print("=" * 70)
 
 
 if __name__ == "__main__":

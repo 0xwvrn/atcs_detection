@@ -208,7 +208,7 @@ def main():
     else:
         model = YOLO(args.model)
 
-    results = model.train(
+    model.train(
         data=str(data_yaml),
         epochs=args.epochs,
         batch=args.batch,
@@ -240,9 +240,7 @@ def main():
         torch.mps.empty_cache()
     gc.collect()
 
-    print("\n" + "=" * 70)
-    print(" Evaluating Best Model on Validation Split...")
-    print("=" * 70)
+    print("\nEvaluating Best Model on Validation Split...")
 
     # Automatically uses CPU for validation if MPS device is active with high anchor counts (>65536)
     val_device = "cpu" if device == "mps" and args.imgsz >= 960 else device
@@ -254,15 +252,12 @@ def main():
         val_results = model.val(data=str(data_yaml), imgsz=args.imgsz, rect=args.rect, device="cpu")
 
     best_weights_path = Path(args.project) / args.name / "weights" / "best.pt"
-    print("\n" + "=" * 70)
-    print(" TRAINING COMPLETE!")
-    print("=" * 70)
+    print("\nTRAINING COMPLETE!")
     print(f" Best Weights Saved To: {best_weights_path}")
     print(f" Validation Recall:     {val_results.box.mr:.4f}  (Target: >= 0.80)")
     print(f" Validation Precision:  {val_results.box.mp:.4f}")
     print(f" Validation mAP@50:     {val_results.box.map50:.4f}")
     print(f" Validation mAP@50-95:  {val_results.box.map:.4f}")
-    print("=" * 70)
 
 
 if __name__ == "__main__":

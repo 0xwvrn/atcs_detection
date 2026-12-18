@@ -22,6 +22,7 @@ def parse_args():
     base_dir = Path(__file__).resolve().parents[1]
     default_weights = next(
         (p for p in (
+            base_dir / "weights" / "uvh26" / "UVH-26-MV-YOLOv11-S.pt",
             base_dir / "runs" / "detect" / "model_p2_960_safe" / "weights" / "best.pt",
             base_dir / "runs" / "detect" / "atcs_high_recall_model" / "weights" / "best.pt",
         ) if p.exists()),
@@ -260,9 +261,7 @@ def main():
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    print("=" * 85)
-    print(" ATCS Traffic Counting & Multi-Object Tracking Benchmark Suite")
-    print("=" * 85)
+    print("ATCS Traffic Counting & Multi-Object Tracking Benchmark Suite")
     print(f" Model Weights:     {weights_path}")
     print(f" Tracker Config:    {args.tracker}")
     print(f" Test Sequences:    {len(xml_files)} sequences")
@@ -270,7 +269,6 @@ def main():
     print(f" Confidence Thresh: {args.conf}")
     print(f" Resolution:        {args.imgsz}px")
     print(f" Execution Device:  {args.device.upper()}")
-    print("=" * 85)
 
     model = YOLO(str(weights_path))
     sequence_results = []
@@ -303,7 +301,6 @@ def main():
     total_frames = sum(r["frames_evaluated"] for r in sequence_results)
     total_gt = sum(r["total_gt_instances"] for r in sequence_results)
     total_pred = sum(r["total_pred_instances"] for r in sequence_results)
-    total_tp = sum(r["total_tp"] for r in sequence_results)
     total_fp = sum(r["total_fp"] for r in sequence_results)
     total_fn = sum(r["total_fn"] for r in sequence_results)
     total_abs_err = sum(r["sum_abs_err"] for r in sequence_results)
@@ -363,13 +360,10 @@ def main():
         writer.writeheader()
         writer.writerows(sequence_results)
 
-    print("\n" + "=" * 85)
-    print(" ATCS TRAFFIC COUNTING & TRACKING BENCHMARK REPORT")
-    print("=" * 85)
+    print("\nATCS TRAFFIC COUNTING & TRACKING BENCHMARK REPORT")
     print(f" Evaluated Frames:           {total_frames:,} across {len(sequence_results)} sequences")
     print(f" Total Ground Truth Count:   {total_gt:,} vehicle instances")
     print(f" Total Predicted Count:      {total_pred:,} vehicle instances")
-    print("-" * 85)
     print(f" Normalized Count Agreement: {summary_metrics['dataset_count_agreement_pct']}%  (Dataset micro-aggregate)")
     print(f" Normalized Count Error:     {summary_metrics['dataset_count_error_pct']}%  (sum(|pred-gt|) / sum(gt))")
     print(f" Macro Count Agreement:      {summary_metrics['macro_count_agreement_pct']}%  (Sequence unweighted mean)")
@@ -380,10 +374,8 @@ def main():
     id_sw_str = f"{summary_metrics['dataset_duplicate_count_rate_pct']}%  (ID switches: {total_id_switches})" if total_id_switches is not None else "N/A (Tracking IDs unavailable)"
     print(f" Duplicate Count Rate:       {id_sw_str}")
     print(f" Per-Frame Latency:          {summary_metrics['average_latency_ms']} ms  ({summary_metrics['fps']} FPS)")
-    print("=" * 85)
     print(f" Benchmark JSON: {json_path}")
     print(f" Sequence CSV:   {csv_path}")
-    print("=" * 85)
 
 
 if __name__ == "__main__":
