@@ -97,7 +97,7 @@ class LaneAwareQueueEstimator:
         total_arrivals: int = 0,
     ) -> Dict[str, Any]:
         """
-        Smooths stopline and upstream stationary queue observations using a median count filter.
+        Smooths stopline and upstream stationary queue observations using a median PCU filter.
         Quantities are strictly separated:
           - PCU_stopline (PCU): vehicles in the stopline-connected queue
           - PCU_upstream (PCU): vehicles in upstream stopped clusters not yet connected to stopline
@@ -112,16 +112,16 @@ class LaneAwareQueueEstimator:
         clean_tail = max(0.0, float(tail_stopline_m)) if np.isfinite(tail_stopline_m) else 0.0
         self.history.append((q_stopline, pcu_stopline, clean_tail, q_upstream, clean_upstream_pcu))
         rows = list(self.history)
-        median_count = int(np.median([r[0] for r in rows]))
+        median_pcu = float(np.median([r[1] for r in rows]))
         best_row = rows[-1]
         min_diff = float("inf")
 
         # Reverse iteration picks latest frame on tie to avoid smoothing delay
         for r in reversed(rows):
-            diff = abs(r[0] - median_count)
+            diff = abs(r[1] - median_pcu)
             if diff < min_diff:
                 min_diff, best_row = diff, r
-                if diff == 0:
+                if diff == 0.0:
                     break
 
         smoothed_upstream_pcu = round(float(best_row[4]), 2) if metric_valid else 0.0

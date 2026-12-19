@@ -59,6 +59,14 @@ class TestQueueEstimation(unittest.TestCase):
         self.assertEqual(uncal["arrival_rate_pcu_s"], 0.0)
         self.assertFalse(uncal["metric_valid"])
 
+    def test_median_pcu_ignores_class_flip_when_count_tied(self):
+        est = queue_estimation.LaneAwareQueueEstimator(history_size=3)
+        est.smooth(5, 5.0, 20.0, 0, 0.0)
+        est.smooth(5, 5.0, 20.0, 0, 0.0)
+        res = est.smooth(5, 6.5, 20.0, 0, 0.0)
+        self.assertEqual(res["Q_stopline"], 5)
+        self.assertAlmostEqual(res["PCU_stopline"], 5.0)
+
 
 if __name__ == "__main__":
     unittest.main()
