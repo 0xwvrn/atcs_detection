@@ -80,7 +80,7 @@ class TestPhase1FIndependentVerification(unittest.TestCase):
                     self.assertAlmostEqual(parsed["arrival_rate_pcu_s"], 0.45)
 
                 # Verify controller demand ingestion never uses invalid observations or uncalibrated metric inflow
-                ctrl = AdaptiveTrafficController(enable_moderato=True)
+                ctrl = AdaptiveTrafficController(enable_congestion=True)
                 ctrl.sim_time_s = 5.0
                 ctrl.update_approach("N", 4, 15.0, 4.0, is_valid=True, timestamp_s=5.0, inflow_pcu=1.5)
                 ctrl.update_approach(
@@ -212,8 +212,8 @@ class TestPhase1FIndependentVerification(unittest.TestCase):
     def test_4_pre_vs_post_phase1_controller_scheduling_equivalence(self):
         """Section 5: Confirms new Phase 1 telemetry fields do NOT alter existing queue-based controller scheduling."""
         for enable_mod in (False, True):
-            ctrl_legacy = AdaptiveTrafficController(enable_moderato=enable_mod, timing_profile="URBAN_ARTERIAL")
-            ctrl_phase1 = AdaptiveTrafficController(enable_moderato=enable_mod, timing_profile="URBAN_ARTERIAL")
+            ctrl_legacy = AdaptiveTrafficController(enable_congestion=enable_mod, timing_profile="URBAN_ARTERIAL")
+            ctrl_phase1 = AdaptiveTrafficController(enable_congestion=enable_mod, timing_profile="URBAN_ARTERIAL")
 
             # Simulate 300.0s (3000 ticks at dt=0.1s) with identical traffic demand waves
             for step in range(3000):
